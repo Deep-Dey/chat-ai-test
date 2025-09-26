@@ -1,0 +1,31 @@
+- user can ask python question -- done
+- user can ask sql question -- done
+- user can ask combined question --
+- user can ask other data source question (e.g. excel, csv) --
+- user can want graphs as part of python question -- done
+- history should be managed properly with database or file info --
+- store history in database by indexing --
+- history restore as part of chat and conversation
+- limit question for a conversation
+- remove rerun of query for conversation
+
+
+Hiarchical flow
+------------------------------
+User id
+    configuration (plans, limits etc)
+    data source (postgres, sqlite, mysql, excel, csv)
+    Conversation id
+        Message id (mapped with data source)
+
+each conversation should have a folder
+each message should have a data file. Once a question is asked and generates a data or image, it should be stored in a file naming the message id inside that conversation folder
+
+when we need to restore a conversation, we need to read the message id and read the data file and show the data or image
+
+
+When Streamlit is OK
+----------------------------
+- Internal tools (team dashboards, quick prototypes).
+- Low user count applications (<30 concurrent users).
+- Quick MVP to validate an idea.
