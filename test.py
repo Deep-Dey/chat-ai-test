@@ -1,4 +1,5 @@
 import re
+import json
 import pandas as pd
 from langchain.prompts import ChatPromptTemplate, PromptTemplate
 from langchain_openai import ChatOpenAI
@@ -15,7 +16,7 @@ load_dotenv()
 
 config: dict = {
     'mysql_user': 'qubitnexus',
-    'mysql_password': urllib.parse.quote(''),
+    'mysql_password': urllib.parse.quote('P@$$w0rd@qubitnexus'),
     'mysql_host': '18.191.239.100',
     'mysql_db': 'claim_servey_db',
 }
@@ -88,22 +89,75 @@ python_executor = PythonREPLTool()
 # 4. Router (decide sql / python / both)
 decision_prompt = PromptTemplate.from_template(
     """
-    You are a router. Decide if the user question requires:
-    - "sql" → database query
-    - "python" → data processing/analysis code
-    - "both" → needs database query + Python processing
+    You are a strict router. Classify the user's question and estimate confidence.
+
+    Definitions:
+    - sql: The question can be answered purely with an SQL query over the database (filters, joins, aggregations, sorting, grouping, window functions).
+    - python: The question requires Python code for visualization (e.g., plot/graph/chart), saving images, or analytics beyond what SQL alone provides.
+    - both: The question clearly requires fetching data from the database with SQL AND then additional processing/visualization in Python.
+
+    Guidance:
+    - Prefer sql when it asks to show/list/count/filter/aggregate data from tables.
+    - Prefer python when it explicitly asks to visualize/plot/graph or to perform advanced analysis.
+    - Choose both only when BOTH steps are explicitly or strongly implied (e.g., "get X from the DB and then plot/analyze it").
+
+    Output strictly as compact JSON on one line with keys: route, confidence, follow_up_question.
+    - route: one of "sql", "python", "both" (lowercase)
+    - confidence: a float between 0 and 1 indicating how certain you are in the chosen route
+    - follow_up_question: a short clarifying question to ask the user when confidence is low
+
+    Example:
+    {{"route":"sql","confidence":0.92,"follow_up_question":"Do you want me to just retrieve the rows or also plot them?"}}
+
     Question: {question}
-    Answer with only one word: sql, python, or both.
     """
 )
 route_decision = decision_prompt | llm | StrOutputParser()
 
 
 # 5. Orchestration
-def process_user_question(full_question, history):
-    decision = route_decision.invoke({'question': full_question})
-    print(f'Routing decision: {decision}')
+def process_user_question(full_question, history, route_override: str | None = None, clarification: str | None = None):
+    # If user provided clarification, append it to the question for better routing
+    routed_question = (
+        f"{full_question}\nClarification: {clarification}" if clarification else full_question
+    )
 
+    # Support explicit user override of route to bypass uncertainty
+    if route_override in {"sql", "python", "both"}:
+        decision_raw = json.dumps({
+            "route": route_override,
+            "confidence": 1.0,
+            "follow_up_question": None,
+        })
+    else:
+        decision_raw = route_decision.invoke({'question': routed_question})
+    route = None
+    confidence = 1.0
+    follow_up = None
+    try:
+        parsed = json.loads(decision_raw)
+        route = str(parsed.get('route', '')).strip().lower()
+        confidence = float(parsed.get('confidence', 1.0))
+        follow_up = parsed.get('follow_up_question')
+    except Exception:
+        # Backward compatibility: if not JSON, treat as plain route string
+        route = str(decision_raw).strip().lower()
+    print(f"Routing decision: route={route}, confidence={confidence:.2f}")
+
+    # If confidence is low, return a clarification request instead of executing
+    CONFIDENCE_THRESHOLD = 0.7
+    if route not in {"sql", "python", "both"} or confidence < CONFIDENCE_THRESHOLD:
+        return {
+            'id': time.time_ns(),
+            'decision': route or 'unknown',
+            'question': full_question,
+            'confidence': confidence,
+            'needs_clarification': True,
+            'follow_up': follow_up
+                or 'To proceed, should I query the database (sql), generate analysis/plots (python), or do both?'
+        }
+
+    decision = route
     result = {}
 
     if decision == 'sql':
@@ -202,15 +256,24 @@ if __name__ == '__main__':
     # print('\nFinal Response:\n', response)
     # history.append(response)
 
-    question = 'Show me survey table records'
+    question = 'Customers'
     response = process_user_question(question, history='')
+    # If router is uncertain, ask user and proceed based on answer
+    if isinstance(response, dict) and response.get('needs_clarification'):
+        prompt = response.get('follow_up') or 'Please clarify your intent'
+        user_input = input(f"{prompt} (type sql/python/both or free-text clarification): ")
+        choice = user_input.strip().lower()
+        if choice in {"sql", "python", "both"}:
+            response = process_user_question(question, history='', route_override=choice)
+        else:
+            response = process_user_question(question, history='', clarification=user_input)
     print('\nFinal Response:\n', response)
     history.append(response)
 
-    question = 'generate Python code to plot a bar chart on the data.'
+    question = 'Generate code to make a bar chart for the property claims data'
     response = process_user_question(question, history)
-    saved_code = compile(response['python'], '<string>', 'exec')
-    if response['decision'] == 'python':
-        exec_locals = {}
-        exec(saved_code, {}, exec_locals)
-    history.append(response)
+#     saved_code = compile(response['python'], '<string>', 'exec')
+#     if response['decision'] == 'python':
+#         exec_locals = {}
+#         exec(saved_code, {}, exec_locals)
+#     history.append(response)
